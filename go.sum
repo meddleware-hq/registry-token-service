@@ -2,5 +2,5 @@ github.com/golang-jwt/jwt/v5 v5.4.0 h1:jJN4zDEjOuLrf58D7fEGYMrWDiGczMt+IavHmCc8l
 github.com/golang-jwt/jwt/v5 v5.4.0/go.mod h1:fxCRLWMO43lRc8nhHWY6LGqRcf+1gQWArsqaEUEa5bE=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
-github.com/meddleware-org/identity-contract v0.0.9 h1:dZD2AHXvQ1FS/dCl52yHaIBNQcdS8rGgafv5JFRZATM=
-github.com/meddleware-org/identity-contract v0.0.9/go.mod h1:301TzBsJeuwnQ+strm7Zwx6BPTazCM4HCrcR9rsnHWQ=
+github.com/meddleware-hq/identity-contract v0.0.10 h1:3EuwiZd1WkY1dwgazyc4sZ2PJoJpb02aCDPJxp88Gd8=
+github.com/meddleware-hq/identity-contract v0.0.10/go.mod h1:LGv3saniEf0H4cxA6hb7U1zXZqr7PCR9ukAeybUyHjs=

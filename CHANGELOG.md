@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.19] - 2026-12-19
+
+### Changed
+
+- Published from the GitHub organisation `meddleware-hq`: the repository moved, so the release signature, provenance and registry namespace follow. No code change.
+
 ## [0.1.18] - 2026-12-12
 
 - `identity-contract` v0.0.9: a cached signing-key set is trusted for at most an hour; when the identity provider stays unreachable past that, token requests are refused instead of served with the old keys (FU-0271).
