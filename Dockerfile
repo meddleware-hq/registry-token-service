@@ -48,9 +48,9 @@ FROM scratch
 ARG VERSION=dev
 ARG VENDOR="Meddleware"
 ARG DESCRIPTION="Distribution registry JWT token service backed by Ory Hydra + Keto."
-ARG SOURCE_URL="https://github.com/meddleware-org/registry-token-service"
-ARG DOCUMENTATION_URL="https://github.com/meddleware-org/registry-token-service#readme"
-ARG IMAGE_URL="https://quay.io/meddleware-org/registry-token-service"
+ARG SOURCE_URL="https://github.com/meddleware-hq/registry-token-service"
+ARG DOCUMENTATION_URL="https://github.com/meddleware-hq/registry-token-service#readme"
+ARG IMAGE_URL="https://quay.io/meddleware/registry-token-service"
 
 LABEL org.opencontainers.image.title="registry-token-service" \
       org.opencontainers.image.description="${DESCRIPTION}" \

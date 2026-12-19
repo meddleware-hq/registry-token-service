@@ -37,11 +37,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/meddleware-org/registry-token-service/internal/authz"
-	"github.com/meddleware-org/registry-token-service/internal/config"
-	"github.com/meddleware-org/registry-token-service/internal/hydra"
-	"github.com/meddleware-org/registry-token-service/internal/keto"
-	"github.com/meddleware-org/registry-token-service/internal/token"
+	"github.com/meddleware-hq/registry-token-service/internal/authz"
+	"github.com/meddleware-hq/registry-token-service/internal/config"
+	"github.com/meddleware-hq/registry-token-service/internal/hydra"
+	"github.com/meddleware-hq/registry-token-service/internal/keto"
+	"github.com/meddleware-hq/registry-token-service/internal/token"
 )
 
 // main wires the service: validated configuration, the Hydra and Keto clients, the token issuer, the HTTP server and a graceful shutdown.

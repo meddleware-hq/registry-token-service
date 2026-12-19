@@ -11,7 +11,7 @@
 **Modules:** `golang-jwt/jwt/v5` v5.3.1 (RS256 signing), `google/uuid` v1.6.0 (`jti`); everything else is stdlib
 **Entry points:** `cmd/server` (listens on `:8080`: `GET /token`, `GET /healthz`; `-healthcheck` flag for the container `HEALTHCHECK`)
 **Upstreams:** Hydra public token endpoint `http://hydra.auth.svc.cluster.local:4444/oauth2/token` (the client's own Basic credentials, 10 s); Keto read API `http://keto.auth.svc.cluster.local:4466` (no credential, 5 s). Both in-cluster.
-**Images:** `quay.io/meddleware-org/registry-token-service:0.1.7@sha256:28e733830019a40606ca2e9248deb8d4f967ed9015e6bcf08d9236097e668124` (cosign keyless signature verified 2026-10-18 against the workflow-anchored identity, `verify-digests.sh` 16/16; superseded 0.1.6 was `sha256:1f3d27f4…f033`; also `docker.io/meddleware/registry-token-service`, same digest; best-effort mirror on the self-hosted registry)
+**Images:** `quay.io/meddleware/registry-token-service:0.1.7@sha256:28e733830019a40606ca2e9248deb8d4f967ed9015e6bcf08d9236097e668124` (cosign keyless signature verified 2026-10-18 against the workflow-anchored identity, `verify-digests.sh` 16/16; superseded 0.1.6 was `sha256:1f3d27f4…f033`; also `docker.io/meddleware/registry-token-service`, same digest; best-effort mirror on the self-hosted registry)
 **Base images:** build `golang:1.26.9-bookworm@sha256:d9c68c2c…641453c`; runtime `scratch` (binary + CA bundle)
 **Runtime user:** `65534:65534`   **Runtime FS:** read-only root; the only mount is the signing-key Secret (read-only, mode 0440)
 **Deployed by:** `k8s/base/registry/token-service` through `k8s/clusters/meddleware-org/registry` (digest stamped from `config/images.yaml`)
@@ -21,7 +21,7 @@
 **Token formats:** JWT, RS256, `typ` JWT, `kid` = RFC 7638 thumbprint of the signing key, `aud` a plain JSON string
 **Signing / client credentials:** `signing.key` (RSA ≥ 4096-bit, Secret `token-service-keys`, mounted file, no rotation cadence fixed — F14); the service holds no client secret of its own, it forwards the caller's Basic credentials to Hydra
 **Authorization model:** Keto namespace `Registry`; relations `pullers`, `pushers`, `admins` (repository, then organisation fallback) and `listers` (object `catalog`)
-**Deployment status:** *(Latest, 2026-11-06 follow-up wave: `0.1.10` is released (CI green, signed) and deployed; pinned `sha256:f71650f6…199a` by consensus, the running pods' image digest equals it. The builder image digest refreshed; no code change.)* image `quay.io/meddleware-org/registry-token-service` 0.1.7 (`sha256:28e73383…8124`; release tag `v0.1.7` = `d54598d`; released and deployed 2026-10-18, cosign signature verified against the workflow-anchored identity, `bootstrap/images/verify-digests.sh` 16/16; the rollout succeeded; 0.1.6 was cosign-verified and deployed 2026-10-09) running in namespace `registry` (`k8s/base/registry/token-service`); public through `token.meddleware.co.uk` (Cloudflare rate-limit rule plus nginx 2 r/s per IP)
+**Deployment status:** *(Latest, 2026-11-06 follow-up wave: `0.1.10` is released (CI green, signed) and deployed; pinned `sha256:f71650f6…199a` by consensus, the running pods' image digest equals it. The builder image digest refreshed; no code change.)* image `quay.io/meddleware/registry-token-service` 0.1.7 (`sha256:28e73383…8124`; release tag `v0.1.7` = `d54598d`; released and deployed 2026-10-18, cosign signature verified against the workflow-anchored identity, `bootstrap/images/verify-digests.sh` 16/16; the rollout succeeded; 0.1.6 was cosign-verified and deployed 2026-10-09) running in namespace `registry` (`k8s/base/registry/token-service`); public through `token.meddleware.co.uk` (Cloudflare rate-limit rule plus nginx 2 r/s per IP)
 **Review date:** 2026-09-18 (first pass) · re-verified 2026-10-03 · re-verified 2026-10-09 · fix wave 2026-10-18 · image build 2026-10-20 (0.1.8) · delta review 2026-11-05 (no finding changed) · 2026-11-07 (local re-check)
 **Reviewer:** Internal review
 **Severity ceiling:** High — it gates registry push and pull, so a scope escalation or fail-open defect would allow unauthorised image pushes. No Critical or High defect found; realised ceiling Medium (F1, resolved).
@@ -394,18 +394,18 @@ succeed with it. Released in `v0.1.7` (`d54598d`, 2026-10-18).
 
 **Severity:** Low   **Disposition:** RESOLVED (0.1.7: the `README.md` command is workflow-pinned; 2026-10-18: the workspace
 `bootstrap/images/verify-digests.sh` default, which had the same breadth, is now anchored to the release workflow too:
-`^https://github\.com/meddleware-org/${name}/\.github/workflows/docker-publish\.yml@refs/tags/v`, 16/16 deployed and contingency images valid).
+`^https://github\.com/meddleware-hq/${name}/\.github/workflows/docker-publish\.yml@refs/tags/v`, 16/16 deployed and contingency images valid).
 **Where:** `README.md` "Verifying" section
-**Issue:** `--certificate-identity-regexp 'https://github.com/meddleware-org/registry-token-service/.*'`
+**Issue:** `--certificate-identity-regexp 'https://github.com/meddleware-hq/registry-token-service/.*'`
 is unanchored and accepts a signature from any workflow in the repository, on any ref (IMG-M8).
 **Impact:** a verifier trusts more than the release workflow; the cluster-side check
 (`verify-digests.sh`, 16/16 valid on 2026-10-09) had the same breadth until 2026-10-18.
 **Remediation / evidence:** the README command now uses
-`--certificate-identity-regexp '^https://github\.com/meddleware-org/registry-token-service/\.github/workflows/docker-publish\.yml@refs/tags/v.*$'`,
+`--certificate-identity-regexp '^https://github\.com/meddleware-hq/registry-token-service/\.github/workflows/docker-publish\.yml@refs/tags/v.*$'`,
 the shape `platform-probe`'s README uses. The signing job is `publish-public` in `docker-publish.yml`
 (the CI workflow it calls does not sign), so the identity is that workflow on a `v*` tag. Released in `v0.1.7`
 (`d54598d`, 2026-10-18). The workspace script's default identity became
-`^https://github\.com/meddleware-org/${name}/\.github/workflows/docker-publish\.yml@refs/tags/v` the same day (`STRICT=0 bash bootstrap/images/verify-digests.sh`: all 16 deployed and contingency
+`^https://github\.com/meddleware-hq/${name}/\.github/workflows/docker-publish\.yml@refs/tags/v` the same day (`STRICT=0 bash bootstrap/images/verify-digests.sh`: all 16 deployed and contingency
 images, this one included, verified valid against it); the README command was re-read and is workflow-pinned. Nothing remains.
 
 ### F23 — The published `linux/arm64` image carried an x86-64 binary (found 2026-10-20)
@@ -776,7 +776,7 @@ passing; `cmd/server` 57.9%, `internal/config` 93.0%, `internal/hydra` 92.6%, `i
   ACCEPTED-RISK (F5, F19, F20), 0 DEFERRED, 1 Positive (F6). golangci-lint v2.13.0, govulncheck v1.8.0,
   `go vet`, `gofmt`, `go test -race` and a rootless podman build all clean.
 - 2026-10-18 — released and deployed (`v0.1.7` = `d54598d`, `0.1.7@sha256:28e733830019a40606ca2e9248deb8d4f967ed9015e6bcf08d9236097e668124`), verified live. Cosign keyless signature verified against the workflow-anchored identity (`verify-digests.sh` 16/16); rollout (`kubectl apply -k`, registry overlay) succeeded; unauthenticated `GET /token` answers 401 `no-store` and the status page reads the registry chain operational (re-read 2026-10-18). Key-rotation rehearsal, credential inventory and external review remain maintainer items.
-- 2026-10-18 — F22 (cosign identity) fully RESOLVED: the default identity in `bootstrap/images/verify-digests.sh` is now workflow-anchored (`^https://github\.com/meddleware-org/${name}/\.github/workflows/docker-publish\.yml@refs/tags/v`); all 16 deployed and contingency images verified valid against it (`STRICT=0 bash bootstrap/images/verify-digests.sh`), and the README `cosign verify` command is workflow-pinned (checked). The earlier note that the script default was a platform item is superseded; disposition RESOLVED, nothing remains.
+- 2026-10-18 — F22 (cosign identity) fully RESOLVED: the default identity in `bootstrap/images/verify-digests.sh` is now workflow-anchored (`^https://github\.com/meddleware-hq/${name}/\.github/workflows/docker-publish\.yml@refs/tags/v`); all 16 deployed and contingency images verified valid against it (`STRICT=0 bash bootstrap/images/verify-digests.sh`), and the README `cosign verify` command is workflow-pinned (checked). The earlier note that the script default was a platform item is superseded; disposition RESOLVED, nothing remains.
 - 2026-10-19 — dependency-bot status checked (read-only): `.github/dependabot.yml` carries the `ignore` rules and the repository has no open Dependabot pull requests (`gh pr list`, 2026-10-19). Versions, findings and gates were not re-examined in this pass.
   - Dependabot policy encoded in .github/dependabot.yml (majors declined); open PRs merged 2026-10-19
   - `docker-publish.yml`: the private rebuild jobs are replaced by one `mirror-private` job that copies the published quay.io image (and its cosign artifacts) to the self-hosted registry by digest and fails unless the digest and the signature match (build once, promote by digest; committed locally, not yet released; the `PRIVATE_REGISTRY_*` credentials are still unset).

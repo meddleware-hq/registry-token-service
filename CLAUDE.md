@@ -91,7 +91,7 @@ scripts/                    third-party-licenses.sh (image notices), check-image
 
 ```bash
 go build -o token-service ./cmd/server
-docker build --build-arg VERSION=v0.1.0 -t quay.io/meddleware-org/registry-token-service:v0.1.0 .
+docker build --build-arg VERSION=v0.1.0 -t quay.io/meddleware/registry-token-service:v0.1.0 .
 # test keys and a token request (needs Hydra + Keto up)
 openssl genrsa -out signing.key 4096 && openssl rsa -in signing.key -pubout -out signing.pub.pem
 curl -su registry-ci-push:$SECRET \

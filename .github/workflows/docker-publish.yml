@@ -64,7 +64,7 @@ jobs:
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: quay.io
-          username: ${{ secrets.QUAY_USERNAME }}
+          username: ${{ vars.QUAY_USERNAME }}
           password: ${{ secrets.QUAY_TOKEN }}
 
       # The second public registry, with its own credentials.
@@ -72,7 +72,7 @@ jobs:
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: docker.io
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # The same semver tags as the public registries, so every registry returns one digest for one tag.
@@ -81,7 +81,7 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: |
-            quay.io/${{ vars.QUAY_NAMESPACE || 'meddleware-org' }}/${{ env.IMAGE }}
+            quay.io/${{ vars.QUAY_NAMESPACE || 'meddleware' }}/${{ env.IMAGE }}
             docker.io/${{ vars.DOCKERHUB_NAMESPACE || 'meddleware' }}/${{ env.IMAGE }}
           tags: |
             type=semver,pattern={{version}}
@@ -109,15 +109,15 @@ jobs:
             VERSION=${{ github.ref_name }}
             VENDOR=${{ vars.VENDOR || 'Meddleware' }}
             DESCRIPTION=${{ vars.DESCRIPTION || 'Distribution registry JWT token service backed by Ory Hydra + Keto.' }}
-            SOURCE_URL=${{ vars.SOURCE_URL || 'https://github.com/meddleware-org/registry-token-service' }}
-            DOCUMENTATION_URL=${{ vars.DOCUMENTATION_URL || 'https://github.com/meddleware-org/registry-token-service#readme' }}
-            IMAGE_URL=${{ vars.IMAGE_URL || 'https://quay.io/meddleware-org/registry-token-service' }}
+            SOURCE_URL=${{ vars.SOURCE_URL || 'https://github.com/meddleware-hq/registry-token-service' }}
+            DOCUMENTATION_URL=${{ vars.DOCUMENTATION_URL || 'https://github.com/meddleware-hq/registry-token-service#readme' }}
+            IMAGE_URL=${{ vars.IMAGE_URL || 'https://quay.io/meddleware/registry-token-service' }}
 
       # Scan what was pushed, by digest, before it is signed: a finding stops the release before any signature or attestation exists.
       - name: Scan the published image (fail on fixable CRITICAL/HIGH)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: quay.io/${{ vars.QUAY_NAMESPACE || 'meddleware-org' }}/${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          image-ref: quay.io/${{ vars.QUAY_NAMESPACE || 'meddleware' }}/${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
           severity: CRITICAL,HIGH
           exit-code: "1"
           ignore-unfixed: true
@@ -131,7 +131,7 @@ jobs:
       - name: Sign images (keyless)
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-          QUAY_NS: ${{ vars.QUAY_NAMESPACE || 'meddleware-org' }}
+          QUAY_NS: ${{ vars.QUAY_NAMESPACE || 'meddleware' }}
           DOCKERHUB_NS: ${{ vars.DOCKERHUB_NAMESPACE || 'meddleware' }}
         run: |
           cosign sign --yes "quay.io/${QUAY_NS}/${IMAGE}@${DIGEST}"
@@ -160,7 +160,7 @@ jobs:
       - name: Attest build provenance (quay.io)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: quay.io/${{ vars.QUAY_NAMESPACE || 'meddleware-org' }}/${{ env.IMAGE }}
+          subject-name: quay.io/${{ vars.QUAY_NAMESPACE || 'meddleware' }}/${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
@@ -224,7 +224,7 @@ jobs:
         env:
           DIGEST: ${{ needs.publish-public.outputs.digest }}
           TAGS: ${{ steps.meta.outputs.tags }}
-          QUAY_NS: ${{ vars.QUAY_NAMESPACE || 'meddleware-org' }}
+          QUAY_NS: ${{ vars.QUAY_NAMESPACE || 'meddleware' }}
           PRIVATE_REGISTRY: ${{ vars.PRIVATE_REGISTRY || 'registry.meddleware.co.uk' }}
           PRIVATE_NAMESPACE: ${{ vars.PRIVATE_NAMESPACE || 'meddleware-org' }}
         run: |

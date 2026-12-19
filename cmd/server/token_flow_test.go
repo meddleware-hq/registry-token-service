@@ -20,9 +20,9 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/meddleware-org/registry-token-service/internal/hydra"
-	"github.com/meddleware-org/registry-token-service/internal/keto"
-	"github.com/meddleware-org/registry-token-service/internal/token"
+	"github.com/meddleware-hq/registry-token-service/internal/hydra"
+	"github.com/meddleware-hq/registry-token-service/internal/keto"
+	"github.com/meddleware-hq/registry-token-service/internal/token"
 )
 
 // The fixed service, issuer and lifetime the flow tests use.

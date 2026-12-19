@@ -50,7 +50,7 @@ docker run --rm -p 8080:8080 \
   -e HYDRA_TOKEN_URL=http://hydra:4444/oauth2/token \
   -e KETO_READ_URL=http://keto:4466 \
   -v "$PWD/signing.key:/etc/token-service/signing.key:ro" \
-  quay.io/meddleware-org/registry-token-service:latest
+  quay.io/meddleware/registry-token-service:latest
 ```
 
 Point the Distribution registry's `auth.token` block at this service
@@ -125,11 +125,11 @@ Images are multi-arch, carry an SBOM + SLSA provenance, and are signed with keyl
 ```bash
 cosign verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github\.com/meddleware-org/registry-token-service/\.github/workflows/docker-publish\.yml@refs/tags/v.*$' \
-  quay.io/meddleware-org/registry-token-service:<tag>
+  --certificate-identity-regexp '^https://github\.com/meddleware-hq/registry-token-service/\.github/workflows/docker-publish\.yml@refs/tags/v.*$' \
+  quay.io/meddleware/registry-token-service:<tag>
 
 # Inspect provenance / SBOM attestations:
-cosign download attestation quay.io/meddleware-org/registry-token-service:<tag>
+cosign download attestation quay.io/meddleware/registry-token-service:<tag>
 ```
 
 ## Building
@@ -140,7 +140,7 @@ go build -o token-service ./cmd/server
 
 # Container image (reproducible; base pinned by digest)
 docker build --build-arg VERSION=v0.1.0 \
-  -t quay.io/meddleware-org/registry-token-service:v0.1.0 .
+  -t quay.io/meddleware/registry-token-service:v0.1.0 .
 ```
 
 The builder stage runs on the build host and cross-compiles for `--platform`, so a multi-platform build needs no

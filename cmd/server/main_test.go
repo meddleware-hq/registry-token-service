@@ -11,10 +11,10 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/meddleware-org/registry-token-service/internal/authz"
-	"github.com/meddleware-org/registry-token-service/internal/config"
-	"github.com/meddleware-org/registry-token-service/internal/hydra"
-	"github.com/meddleware-org/registry-token-service/internal/keto"
+	"github.com/meddleware-hq/registry-token-service/internal/authz"
+	"github.com/meddleware-hq/registry-token-service/internal/config"
+	"github.com/meddleware-hq/registry-token-service/internal/hydra"
+	"github.com/meddleware-hq/registry-token-service/internal/keto"
 )
 
 // TestOrgOf checks the organisation is the repository path's first segment, and empty when there is none.

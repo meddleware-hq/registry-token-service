@@ -8,7 +8,7 @@ This policy covers security issues in:
   token forgery, scope escalation, header/JWT injection, or similar
 - The container image build (`Dockerfile`) — issues arising from the base image or
   build configuration
-- The published images at `quay.io/meddleware-org/registry-token-service` and
+- The published images at `quay.io/meddleware/registry-token-service` and
   `docker.io/meddleware/registry-token-service`
 
 It does not cover:

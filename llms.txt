@@ -58,6 +58,6 @@
 
 ## Links
 
-- Source: https://github.com/meddleware-org/registry-token-service
+- Source: https://github.com/meddleware-hq/registry-token-service
 - Spec: https://distribution.github.io/distribution/spec/auth/token/
 - Security policy: SECURITY.md

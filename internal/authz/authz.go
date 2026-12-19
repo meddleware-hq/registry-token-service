@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/meddleware-org/identity-contract/authzen"
+	"github.com/meddleware-hq/identity-contract/authzen"
 )
 
 // Checker answers whether a subject holds a relation on an object. The Keto client implements it; so does PDP.

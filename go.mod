@@ -1,4 +1,4 @@
-module github.com/meddleware-org/registry-token-service
+module github.com/meddleware-hq/registry-token-service
 
 go 1.26.6
 
@@ -9,4 +9,4 @@ require (
 	github.com/google/uuid v1.6.0
 )
 
-require github.com/meddleware-org/identity-contract v0.0.9
+require github.com/meddleware-hq/identity-contract v0.0.9
