@@ -1,6 +1,6 @@
 package main
 
-// End-to-end behaviour of GET /token against fake Hydra and Keto servers and a real issuer: the
+// End-to-end behaviour of GET /token against a fake identity provider and a fake AuthZEN decision point (through the real PDP client) and a real issuer: the
 // rules the AUTH lens asks for (authentication before any authorization call, deny by default, the
 // intersection of requested and granted, fail closed on every anchor failure, no cached or
 // over-long requests, an audit line that never carries a credential).
@@ -20,8 +20,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/meddleware-hq/registry-token-service/internal/hydra"
-	"github.com/meddleware-hq/registry-token-service/internal/keto"
+	"github.com/meddleware-hq/registry-token-service/internal/authz"
+	"github.com/meddleware-hq/registry-token-service/internal/idp"
 	"github.com/meddleware-hq/registry-token-service/internal/token"
 )
 
@@ -32,48 +32,48 @@ const (
 	flowTTL     = 5 * time.Minute
 )
 
-// anchors are the two fake dependencies the token flow calls, Hydra (credentials) and Keto (permissions), with a call counter for each.
+// anchors are the two fake dependencies the token flow calls, the identity provider (credentials) and OpenFGA's AuthZEN API (permissions), with a call
+// counter for each.
 type anchors struct {
-	hydraCalls atomic.Int32
-	ketoCalls  atomic.Int32
-	hydraSrv   *httptest.Server
-	ketoSrv    *httptest.Server
+	// idpCalls and pdpCalls count the requests each fake received.
+	idpCalls atomic.Int32
+	pdpCalls atomic.Int32
+	// idpSrv and pdpSrv are the fake token endpoint and the fake decision point.
+	idpSrv *httptest.Server
+	pdpSrv *httptest.Server
 }
 
-// newAnchors starts fake anchors. hydraStatus is the status of the fake token endpoint; granted is
-// the set of "object#relation" tuples Keto allows for any subject; ketoBody, when set, replaces the
-// Keto response body (a malformed or unexpected one).
-func newAnchors(t *testing.T, hydraStatus int, granted map[string]bool, ketoStatus int, ketoBody string) *anchors {
+// newAnchors starts fake anchors. idpStatus is the status of the fake token endpoint; granted is
+// the set of "object#relation" tuples the decision point allows for any subject; pdpStatus, when set, replaces the
+// decision point's answer with that status and pdpBody (a failure, or a malformed or unexpected body).
+func newAnchors(t *testing.T, idpStatus int, granted map[string]bool, pdpStatus int, pdpBody string) *anchors {
 	t.Helper()
 	a := &anchors{}
-	a.hydraSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		a.hydraCalls.Add(1)
+	a.idpSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		a.idpCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(hydraStatus)
-		if hydraStatus == http.StatusOK {
+		w.WriteHeader(idpStatus)
+		if idpStatus == http.StatusOK {
 			_, _ = w.Write([]byte(`{"access_token":"t","token_type":"bearer"}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
 	}))
-	a.ketoSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		a.ketoCalls.Add(1)
-		q := r.URL.Query()
-		allowed := granted[q.Get("object")+"#"+q.Get("relation")]
+	a.pdpSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.pdpCalls.Add(1)
+		var req authzenRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		allowed := granted[req.Resource.ID+"#"+relationOf[req.Action.Name]]
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case ketoStatus != 0:
-			w.WriteHeader(ketoStatus)
-			_, _ = w.Write([]byte(ketoBody))
-		case !allowed:
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"allowed":false}`))
-		default:
-			_, _ = w.Write([]byte(`{"allowed":true}`))
+		if pdpStatus != 0 {
+			w.WriteHeader(pdpStatus)
+			_, _ = w.Write([]byte(pdpBody))
+			return
 		}
+		_ = json.NewEncoder(w).Encode(map[string]bool{"decision": allowed})
 	}))
-	t.Cleanup(a.hydraSrv.Close)
-	t.Cleanup(a.ketoSrv.Close)
+	t.Cleanup(a.idpSrv.Close)
+	t.Cleanup(a.pdpSrv.Close)
 	return a
 }
 
@@ -85,7 +85,11 @@ func newFlow(t *testing.T, a *anchors) (http.Handler, *rsa.PrivateKey) {
 		t.Fatal(err)
 	}
 	issuer := token.NewIssuer(flowIssuer, flowService, flowTTL, key)
-	return handleToken(hydra.NewClient(a.hydraSrv.URL), keto.NewClient(a.ketoSrv.URL), issuer, flowService), key
+	pdp, err := authz.NewPDP(a.pdpSrv.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return handleToken(idp.NewClient(a.idpSrv.URL), pdp, issuer, flowService), key
 }
 
 // serve runs one request through a handler and returns the recorded response.
@@ -149,7 +153,7 @@ func accessOf(t *testing.T, claims jwt.MapClaims) map[string][]string {
 	return out
 }
 
-// TestToken_NoCredentialsNeverReachesAnAnchor checks a request with no credentials is refused without calling Hydra or Keto.
+// TestToken_NoCredentialsNeverReachesAnAnchor checks a request with no credentials is refused without calling the identity provider or the authorization backend.
 func TestToken_NoCredentialsNeverReachesAnAnchor(t *testing.T) {
 	a := newAnchors(t, http.StatusOK, nil, 0, "")
 	h, _ := newFlow(t, a)
@@ -160,12 +164,12 @@ func TestToken_NoCredentialsNeverReachesAnAnchor(t *testing.T) {
 	if !strings.HasPrefix(rec.Header().Get("WWW-Authenticate"), "Basic ") {
 		t.Errorf("a 401 must carry a Basic challenge, got %q", rec.Header().Get("WWW-Authenticate"))
 	}
-	if a.hydraCalls.Load() != 0 || a.ketoCalls.Load() != 0 {
-		t.Errorf("anchors called without credentials: hydra=%d keto=%d", a.hydraCalls.Load(), a.ketoCalls.Load())
+	if a.idpCalls.Load() != 0 || a.pdpCalls.Load() != 0 {
+		t.Errorf("anchors called without credentials: idp=%d pdp=%d", a.idpCalls.Load(), a.pdpCalls.Load())
 	}
 }
 
-// TestToken_InvalidCredentialsAreRefusedBeforeAuthorization checks credentials Hydra rejects are refused and Keto is never asked.
+// TestToken_InvalidCredentialsAreRefusedBeforeAuthorization checks credentials the identity provider rejects are refused and the authorization backend is never asked.
 func TestToken_InvalidCredentialsAreRefusedBeforeAuthorization(t *testing.T) {
 	a := newAnchors(t, http.StatusUnauthorized, map[string]bool{"org/app#pullers": true}, 0, "")
 	h, _ := newFlow(t, a)
@@ -173,8 +177,8 @@ func TestToken_InvalidCredentialsAreRefusedBeforeAuthorization(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status %d, want 401", rec.Code)
 	}
-	if a.ketoCalls.Load() != 0 {
-		t.Errorf("Keto was asked about a client Hydra rejected (%d calls)", a.ketoCalls.Load())
+	if a.pdpCalls.Load() != 0 {
+		t.Errorf("the authorization backend was asked about a client the identity provider rejected (%d calls)", a.pdpCalls.Load())
 	}
 	// The same body whatever failed: nothing tells a caller whether the client id exists.
 	if !strings.Contains(rec.Body.String(), "invalid credentials") || strings.Contains(rec.Body.String(), "ci-client") {
@@ -226,7 +230,7 @@ func TestToken_DenyByDefaultAndEmptyAccessIsStillA200(t *testing.T) {
 		var body issued
 		_ = json.Unmarshal(rec.Body.Bytes(), &body)
 		if got := accessOf(t, verify(t, body.Token, key)); len(got) != 0 {
-			t.Errorf("scope %q: access %v granted with nothing in Keto", scope, got)
+			t.Errorf("scope %q: access %v granted with nothing granted", scope, got)
 		}
 	}
 }
@@ -257,8 +261,8 @@ func TestToken_UnknownTypesAndActionsGrantNothing(t *testing.T) {
 	}
 }
 
-// TestToken_MalformedRepositoryNamesNeverReachKeto checks a name outside the repository grammar is dropped before any permission query is built from it.
-func TestToken_MalformedRepositoryNamesNeverReachKeto(t *testing.T) {
+// TestToken_MalformedRepositoryNamesNeverReachTheAuthorizationBackend checks a name outside the repository grammar is dropped before any permission query is built from it.
+func TestToken_MalformedRepositoryNamesNeverReachTheAuthorizationBackend(t *testing.T) {
 	a := newAnchors(t, http.StatusOK, map[string]bool{"Org/App#pullers": true, "a/../b#pullers": true}, 0, "")
 	h, key := newFlow(t, a)
 	long := strings.Repeat("a", 256)
@@ -271,12 +275,12 @@ func TestToken_MalformedRepositoryNamesNeverReachKeto(t *testing.T) {
 	if got := accessOf(t, verify(t, body.Token, key)); len(got) != 0 {
 		t.Fatalf("access = %v granted for malformed names", got)
 	}
-	if n := a.ketoCalls.Load(); n != 0 {
-		t.Errorf("Keto was asked %d times about names that are not repository names", n)
+	if n := a.pdpCalls.Load(); n != 0 {
+		t.Errorf("the authorization backend was asked %d times about names that are not repository names", n)
 	}
 }
 
-// TestToken_RequestsAreBounded checks an oversized scope list or scope string is refused, so one request cannot fan out into unbounded Keto calls.
+// TestToken_RequestsAreBounded checks an oversized scope list or scope string is refused, so one request cannot fan out into unbounded authorization calls.
 func TestToken_RequestsAreBounded(t *testing.T) {
 	a := newAnchors(t, http.StatusOK, nil, 0, "")
 	h, _ := newFlow(t, a)
@@ -289,8 +293,8 @@ func TestToken_RequestsAreBounded(t *testing.T) {
 	if rec := serve(h, request(long, true)); rec.Code != http.StatusBadRequest {
 		t.Errorf("%d-byte scope: status %d, want 400", len(long), rec.Code)
 	}
-	if n := a.ketoCalls.Load(); n != 0 {
-		t.Errorf("Keto was asked %d times for requests that were refused as too large", n)
+	if n := a.pdpCalls.Load(); n != 0 {
+		t.Errorf("the authorization backend was asked %d times for requests that were refused as too large", n)
 	}
 	exactly := strings.TrimSpace(strings.Repeat("repository:org/app:pull ", token.MaxScopeItems))
 	if rec := serve(h, request(exactly, true)); rec.Code != http.StatusOK {
@@ -320,7 +324,7 @@ func TestToken_EveryRepeatedScopeParameterIsEvaluated(t *testing.T) {
 
 // TestToken_RepeatedScopeParametersStayAFilterNeverAPassthrough checks repeating a parameter can only narrow what is granted, never widen it.
 func TestToken_RepeatedScopeParametersStayAFilterNeverAPassthrough(t *testing.T) {
-	// Keto grants pull on both repositories and push on neither; the client asks for more in each parameter.
+	// The decision point grants pull on both repositories and push on neither; the client asks for more in each parameter.
 	a := newAnchors(t, http.StatusOK, map[string]bool{"org/one#pullers": true, "org/two#pullers": true}, 0, "")
 	h, key := newFlow(t, a)
 	rec := serve(h, requestScopes("repository:org/one:push,pull", "repository:org/two:push,delete", "repository:org/three:push,pull"))
@@ -366,8 +370,8 @@ func TestToken_ScopeBoundsApplyAcrossRepeatedParameters(t *testing.T) {
 	if rec := serve(h, requestScopes(each, each, each)); rec.Code != http.StatusBadRequest {
 		t.Errorf("3 x %d scope bytes: status %d, want 400", len(each), rec.Code)
 	}
-	if n := a.ketoCalls.Load(); n != 0 {
-		t.Errorf("Keto was asked %d times for requests that were refused as too large", n)
+	if n := a.pdpCalls.Load(); n != 0 {
+		t.Errorf("the authorization backend was asked %d times for requests that were refused as too large", n)
 	}
 
 	// Exactly at the entry bound, spread over parameters, is still served.
@@ -380,19 +384,19 @@ func TestToken_ScopeBoundsApplyAcrossRepeatedParameters(t *testing.T) {
 	}
 }
 
-// TestToken_EveryAnchorFailureIsA503 checks every kind of Hydra or Keto failure (status, malformed body) is a 503 and never a token.
+// TestToken_EveryAnchorFailureIsA503 checks every kind of identity provider or authorization backend failure (status, malformed body) is a 503 and never a token.
 func TestToken_EveryAnchorFailureIsA503(t *testing.T) {
 	cases := []struct {
 		name string
 		a    func(t *testing.T) *anchors
 	}{
-		{"hydra 500", func(t *testing.T) *anchors { return newAnchors(t, http.StatusInternalServerError, nil, 0, "") }},
-		{"keto 500", func(t *testing.T) *anchors {
+		{"idp 500", func(t *testing.T) *anchors { return newAnchors(t, http.StatusInternalServerError, nil, 0, "") }},
+		{"pdp 500", func(t *testing.T) *anchors {
 			return newAnchors(t, http.StatusOK, nil, http.StatusInternalServerError, "boom")
 		}},
-		{"keto 404", func(t *testing.T) *anchors { return newAnchors(t, http.StatusOK, nil, http.StatusNotFound, "") }},
-		{"keto malformed 200", func(t *testing.T) *anchors { return newAnchors(t, http.StatusOK, nil, http.StatusOK, "not json") }},
-		{"keto empty 200", func(t *testing.T) *anchors { return newAnchors(t, http.StatusOK, nil, http.StatusOK, "") }},
+		{"pdp 404", func(t *testing.T) *anchors { return newAnchors(t, http.StatusOK, nil, http.StatusNotFound, "") }},
+		{"pdp malformed 200", func(t *testing.T) *anchors { return newAnchors(t, http.StatusOK, nil, http.StatusOK, "not json") }},
+		{"pdp empty 200", func(t *testing.T) *anchors { return newAnchors(t, http.StatusOK, nil, http.StatusOK, "") }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -401,7 +405,7 @@ func TestToken_EveryAnchorFailureIsA503(t *testing.T) {
 			if rec.Code != http.StatusServiceUnavailable {
 				t.Fatalf("status %d, want 503 (an anchor failure must never allow or deny by guesswork)", rec.Code)
 			}
-			if strings.Contains(rec.Body.String(), "boom") || strings.Contains(rec.Body.String(), "keto") {
+			if strings.Contains(rec.Body.String(), "boom") || strings.Contains(rec.Body.String(), "decision") {
 				t.Errorf("anchor detail leaked to the caller: %q", rec.Body.String())
 			}
 		})
@@ -412,13 +416,13 @@ func TestToken_EveryAnchorFailureIsA503(t *testing.T) {
 func TestToken_AnUnreachableAnchorIsA503(t *testing.T) {
 	a := newAnchors(t, http.StatusOK, nil, 0, "")
 	h, _ := newFlow(t, a)
-	a.ketoSrv.Close()
+	a.pdpSrv.Close()
 	if rec := serve(h, request("repository:org/app:pull", true)); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("Keto down: status %d, want 503", rec.Code)
+		t.Fatalf("authorization backend down: status %d, want 503", rec.Code)
 	}
-	a.hydraSrv.Close()
+	a.idpSrv.Close()
 	if rec := serve(h, request("repository:org/app:pull", true)); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("Hydra down: status %d, want 503", rec.Code)
+		t.Fatalf("identity provider down: status %d, want 503", rec.Code)
 	}
 }
 
@@ -460,7 +464,7 @@ func TestToken_ServiceMustNameThisService(t *testing.T) {
 	if rec := serve(h, req); rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d, want 400", rec.Code)
 	}
-	if a.hydraCalls.Load() != 0 {
-		t.Errorf("Hydra was called for a request addressed to another service")
+	if a.idpCalls.Load() != 0 {
+		t.Errorf("the identity provider was called for a request addressed to another service")
 	}
 }

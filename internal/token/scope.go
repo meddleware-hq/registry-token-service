@@ -9,7 +9,7 @@ import (
 )
 
 // Limits on a token request. A Docker client asks for a handful of scopes; each requested action costs up
-// to two sequential Keto checks, so an unbounded request would let any credential holder multiply its work
+// to two sequential authorization checks, so an unbounded request would let any credential holder multiply its work
 // at the authorization service.
 const (
 	// MaxScopeBytes bounds the raw `scope` query values, summed over every `scope` parameter of a request.
@@ -25,7 +25,7 @@ const (
 var repositoryName = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$`)
 
 // ValidRepositoryName reports whether name is a well-formed Distribution repository name. A name that is
-// not one never reaches the authorization service as a Keto object.
+// not one never reaches the authorization service as an object.
 func ValidRepositoryName(name string) bool {
 	return len(name) <= MaxNameLength && repositoryName.MatchString(name)
 }
@@ -81,7 +81,7 @@ var (
 // ParseScopeParams parses every `scope` query parameter of a token request. The Distribution token
 // specification repeats `scope` once per challenge entry, and each value may itself hold several
 // space-separated entries, so all values are evaluated, in order. The bounds apply to the request as a
-// whole, before anything is parsed or sent to Keto: MaxScopeBytes over the summed length of all values and
+// whole, before anything is parsed or sent to the authorization backend: MaxScopeBytes over the summed length of all values and
 // MaxScopeItems over all entries. Repeating the parameter therefore never widens what one request may cost.
 func ParseScopeParams(values []string) ([]ScopeItem, error) {
 	total := 0

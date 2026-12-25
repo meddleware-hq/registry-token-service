@@ -48,8 +48,10 @@ func setValidEnv(t *testing.T, keyPath string) {
 	t.Helper()
 	t.Setenv("TOKEN_ISSUER", "registry-token-service")
 	t.Setenv("TOKEN_SERVICE", "registry.example")
-	t.Setenv("HYDRA_TOKEN_URL", "http://hydra:4444/oauth2/token")
-	t.Setenv("KETO_READ_URL", "http://keto:4466")
+	t.Setenv("IDP_TOKEN_URL", "http://keycloak:8080/realms/meddleware/protocol/openid-connect/token")
+	t.Setenv("AUTHZ_MODE", "")
+	t.Setenv("OPENFGA_URL", "http://openfga:8080/stores/x")
+	t.Setenv("OPENFGA_KEY", "super-secret-key")
 	t.Setenv("TOKEN_TTL", "")
 	t.Setenv("RSA_PRIVATE_KEY_PATH", keyPath)
 }
@@ -102,8 +104,11 @@ func TestLoadRefusesBadSettings(t *testing.T) {
 	// Each row: the variable to break, the bad value, and the text the error must contain (it names the variable).
 	cases := []struct{ key, value, want string }{
 		{"TOKEN_SERVICE", "", "TOKEN_SERVICE"},
-		{"HYDRA_TOKEN_URL", "ftp://hydra/token", "HYDRA_TOKEN_URL must be an http(s) URL"},
-		{"KETO_READ_URL", "http://", "KETO_READ_URL must include a host"},
+		{"IDP_TOKEN_URL", "ftp://idp/token", "IDP_TOKEN_URL must be an http(s) URL"},
+		{"IDP_TOKEN_URL", "", "IDP_TOKEN_URL"},
+		{"OPENFGA_URL", "http://", "OPENFGA_URL must include a host"},
+		{"OPENFGA_URL", "", "OPENFGA_URL"},
+		{"OPENFGA_KEY", "", "OPENFGA_KEY"},
 		{"TOKEN_TTL", "abc", "TOKEN_TTL must be an integer"},
 		{"TOKEN_TTL", "0", "TOKEN_TTL must be between"},
 		{"TOKEN_TTL", "86400", "TOKEN_TTL must be between"},
@@ -129,110 +134,46 @@ func TestURLErrorsNeverEchoTheValue(t *testing.T) {
 		"https://us:s3cret@[::1",
 	} {
 		setValidEnv(t, path)
-		t.Setenv("HYDRA_TOKEN_URL", raw)
+		t.Setenv("IDP_TOKEN_URL", raw)
 		_, err := Load()
 		if err == nil {
-			t.Fatalf("HYDRA_TOKEN_URL=%q: want an error", raw)
+			t.Fatalf("IDP_TOKEN_URL=%q: want an error", raw)
 		}
 		for _, part := range []string{"user", "s3cret", "host.example", "tok3n", "k3y", "pw@", "ftp"} {
 			if strings.Contains(err.Error(), part) {
 				t.Errorf("error %q repeats %q", err, part)
 			}
 		}
-		if !strings.Contains(err.Error(), "HYDRA_TOKEN_URL") {
+		if !strings.Contains(err.Error(), "IDP_TOKEN_URL") {
 			t.Errorf("error %q does not name the variable", err)
 		}
 	}
 }
 
-// TestAuthzModes covers the authorization backend settings: the default is Keto, shadow and openfga need the OpenFGA URL and key, openfga does not need Keto's URL, a bad mode or URL is
-// rejected, and the key never appears in an error.
-func TestAuthzModes(t *testing.T) {
-	// base sets the variables every mode needs, from the valid-environment helper of this file.
-	base := func(t *testing.T) {
-		t.Helper()
-		setValidEnv(t, writeKey(t, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(strongKey(t))))
-		t.Setenv("AUTHZ_MODE", "")
-	}
-	// With nothing set the service behaves as before: Keto decides and no OpenFGA setting is read.
-	t.Run("default is keto", func(t *testing.T) {
-		base(t)
-		cfg, err := Load()
-		if err != nil || cfg.AuthzMode != "keto" || cfg.OpenFGAURL != "" {
-			t.Fatalf("got %+v %v", cfg, err)
-		}
-	})
-	t.Run("shadow needs the OpenFGA settings", func(t *testing.T) {
-		base(t)
-		t.Setenv("AUTHZ_MODE", "shadow")
-		// Without the URL and key the mode is refused at start-up, not discovered at the first request.
-		if _, err := Load(); err == nil {
-			t.Fatal("shadow without OPENFGA_URL accepted")
-		}
-		// With both set the mode loads and the key is kept for the client.
-		t.Setenv("OPENFGA_URL", "http://openfga:8080/stores/x")
-		t.Setenv("OPENFGA_KEY", "super-secret-key")
-		cfg, err := Load()
-		if err != nil || cfg.AuthzMode != "shadow" || cfg.OpenFGAKey != "super-secret-key" {
-			t.Fatalf("got %+v %v", cfg, err)
-		}
-	})
-	t.Run("openfga needs no keto url", func(t *testing.T) {
-		base(t)
-		// In openfga mode Keto is not consulted, so its URL may be absent.
-		t.Setenv("AUTHZ_MODE", "openfga")
-		t.Setenv("KETO_READ_URL", "")
-		t.Setenv("OPENFGA_URL", "http://openfga:8080/stores/x")
-		t.Setenv("OPENFGA_KEY", "super-secret-key")
-		if _, err := Load(); err != nil {
-			t.Fatalf("openfga mode without keto: %v", err)
-		}
-	})
-	t.Run("a bad mode or url is rejected and the key is not echoed", func(t *testing.T) {
-		base(t)
-		// An unknown mode must never fall back silently to some default.
-		t.Setenv("AUTHZ_MODE", "both")
-		if _, err := Load(); err == nil {
-			t.Fatal("bad mode accepted")
-		}
-		// A host-less URL is refused, and the error names the variable but never repeats the secret.
-		t.Setenv("AUTHZ_MODE", "shadow")
-		t.Setenv("OPENFGA_URL", "http://")
-		t.Setenv("OPENFGA_KEY", "super-secret-key")
-		_, err := Load()
-		if err == nil || strings.Contains(err.Error(), "super-secret-key") {
-			t.Fatalf("got %v", err)
-		}
-	})
-}
-
-// TestIDPTokenURL: IDP_TOKEN_URL is preferred, HYDRA_TOKEN_URL still works, one of them is required, and a rejected value is named by the variable that carried it.
-func TestIDPTokenURL(t *testing.T) {
+// TestAuthzMode covers the one authorization backend: AUTHZ_MODE may be unset or openfga, any other value is refused at start-up (never silently
+// ignored), the loaded settings carry the identity provider and OpenFGA values, and the OpenFGA key never appears in an error.
+func TestAuthzMode(t *testing.T) {
 	key := writeKey(t, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(strongKey(t)))
-	// Only the old variable: as before.
+	for _, mode := range []string{"", "openfga"} {
+		setValidEnv(t, key)
+		t.Setenv("AUTHZ_MODE", mode)
+		cfg, err := Load()
+		if err != nil || cfg.OpenFGAKey != "super-secret-key" || !strings.Contains(cfg.IDPTokenURL, "keycloak") || cfg.OpenFGAURL != "http://openfga:8080/stores/x" {
+			t.Fatalf("AUTHZ_MODE=%q: got %+v %v", mode, cfg, err)
+		}
+	}
+	// A mode that names another backend must never fall back silently to OpenFGA.
+	for _, mode := range []string{"shadow", "both", "none"} {
+		setValidEnv(t, key)
+		t.Setenv("AUTHZ_MODE", mode)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "AUTHZ_MODE") {
+			t.Errorf("AUTHZ_MODE=%q: got %v, want a refusal naming the variable", mode, err)
+		}
+	}
+	// A host-less OpenFGA URL is refused, and the error names the variable but never repeats the key.
 	setValidEnv(t, key)
-	cfg, err := Load()
-	if err != nil || cfg.HydraTokenURL != "http://hydra:4444/oauth2/token" {
-		t.Fatalf("old variable: %+v %v", cfg, err)
-	}
-	// Both set: the new one wins.
-	t.Setenv("IDP_TOKEN_URL", "http://keycloak:8080/realms/meddleware/protocol/openid-connect/token")
-	if cfg, err = Load(); err != nil || !strings.Contains(cfg.HydraTokenURL, "keycloak") {
-		t.Fatalf("new variable: %+v %v", cfg, err)
-	}
-	// Only the new one: the old is not required.
-	t.Setenv("HYDRA_TOKEN_URL", "")
-	if _, err = Load(); err != nil {
-		t.Fatalf("new variable alone: %v", err)
-	}
-	// A bad new value is reported under its own name.
-	t.Setenv("IDP_TOKEN_URL", "http://")
-	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "IDP_TOKEN_URL") {
-		t.Fatalf("bad value: %v", err)
-	}
-	// Neither set: required.
-	t.Setenv("IDP_TOKEN_URL", "")
-	if _, err = Load(); err == nil {
-		t.Fatal("no token URL accepted")
+	t.Setenv("OPENFGA_URL", "http://")
+	if _, err := Load(); err == nil || strings.Contains(err.Error(), "super-secret-key") {
+		t.Fatalf("got %v", err)
 	}
 }

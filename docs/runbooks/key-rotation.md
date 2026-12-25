@@ -34,9 +34,9 @@ Speed over overlap: an attacker holding the old key can mint tokens for any repo
 4. Review the token service's `token issued` log lines (client id, requested and granted scopes) for
    the period the key may have been exposed, and the registry's access log for pushes you do not
    recognise.
-5. Rotate the Hydra client secrets the service saw only if the host itself was compromised.
+5. Rotate the identity provider client secrets the service saw only if the host itself was compromised.
 
 ## What this does not cover
 
-Hydra client secrets are rotated in Hydra and in whatever holds them (CI secrets, `registry-auth-proxy`'s
+Client secrets are rotated in the identity provider (Keycloak) and in whatever holds them (CI secrets, `registry-auth-proxy`'s
 mounted file), not here.

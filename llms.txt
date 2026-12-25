@@ -1,18 +1,18 @@
 # registry-token-service
 
 > A stateless Go service implementing the CNCF Distribution registry token
-> authentication spec. It authenticates Docker push/pull clients via Ory Hydra
-> (client_credentials) and authorizes per-repository actions via Ory Keto, then
-> issues short-lived RS256 JWTs the registry validates directly. Runs on `scratch`
+> authentication spec. It authenticates Docker push/pull clients through the identity
+> provider's client_credentials grant (Keycloak) and authorizes per-repository actions in
+> OpenFGA through its AuthZEN API, then issues short-lived RS256 JWTs the registry validates directly. Runs on `scratch`
 > as non-root UID 65534.
 
 ## Purpose
 
 - Front-ends a CNCF Distribution (`registry:3`) instance for token auth.
-- Delegates authentication to Hydra and authorization to Keto — never validates
+- Delegates authentication to the identity provider and authorization to OpenFGA — never validates
   credentials or invents permissions locally.
 - Issues RS256 JWTs whose `access` list is the intersection of requested scope and
-  Keto-granted actions.
+  the actions OpenFGA grants.
 
 ## Endpoints
 
@@ -29,14 +29,18 @@
 - `TOKEN_SERVICE` (required) — JWT `aud` / registry service name
 - `TOKEN_TTL` (default 300 seconds)
 - `RSA_PRIVATE_KEY_PATH` (default /etc/token-service/signing.key) — PEM RSA key, ≥ 4096-bit or the service refuses to start
-- `HYDRA_TOKEN_URL` (required) — Hydra POST /oauth2/token
-- `KETO_READ_URL` (required) — Keto read API base URL
+- `IDP_TOKEN_URL` (required) — the identity provider's OAuth2 token endpoint (Keycloak's /realms/<realm>/protocol/openid-connect/token)
+- `OPENFGA_URL` (required) — the OpenFGA store base URL (…/stores/<id>)
+- `OPENFGA_KEY` (required) — the OpenFGA pre-shared key (a secret, never logged)
+- `AUTHZ_MODE` (optional) — only `openfga` is accepted
+- `METRICS_ADDR` (default :9102) — `token_service_authz_checks_total{result=allow|deny|error}`
 - `LOG_LEVEL` (default info)
 
 ## Authorization model
 
-- Keto namespace `Registry`; relations `pullers` (pull), `pushers` (push), `admins`
-  (delete). pushers/pullers checked independently. Subjects = Hydra client_id.
+- Namespace `Registry`; relations `pullers` (pull), `pushers` (push), `admins`
+  (delete), `listers` (catalog), mapped to the OpenFGA type `registry` and the actions `puller`, `pusher`,
+  `admin`, `lister`. pushers/pullers checked independently. Subjects = the identity provider's client_id.
 - Two-tier object check for repository scopes: the specific `org/repo` object is checked
   first, then the `org` object (segment before the first `/`) as a fallback. An org-level
   grant covers all current/future repos in the org; per-repo grants take precedence.
@@ -45,8 +49,8 @@
 
 ## Security invariants
 
-- Keto is the source of truth for permissions; unreachable Keto → 503 (fail closed).
-- Hydra validates credentials; unreachable Hydra → 503 (fail closed).
+- OpenFGA is the source of truth for permissions; unreachable OpenFGA → 503 (fail closed).
+- The identity provider validates credentials; unreachable identity provider → 503 (fail closed).
 - RS256 only; signing key ≥ 4096-bit enforced at startup.
 - Stateless: no token cache, no refresh; TOKEN_TTL honored.
 

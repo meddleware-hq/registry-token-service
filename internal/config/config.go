@@ -42,21 +42,11 @@ type Config struct {
 	// PrivateKey is the RSA private key used to sign JWTs.
 	PrivateKey *rsa.PrivateKey
 
-	// HydraTokenURL is the identity provider's OAuth2 token endpoint, used to validate client credentials with a client_credentials grant: Hydra's
-	// (e.g. "http://hydra.auth.svc.cluster.local:4444/oauth2/token") or Keycloak's
-	// (e.g. "http://keycloak.auth.svc.cluster.local:8080/realms/meddleware/protocol/openid-connect/token"). The field keeps its old name; the environment variable is
-	// IDP_TOKEN_URL, with HYDRA_TOKEN_URL still read when it is not set.
-	HydraTokenURL string
+	// IDPTokenURL is the identity provider's OAuth2 token endpoint (IDP_TOKEN_URL), used to validate client credentials with a client_credentials grant
+	// (e.g. Keycloak's "http://keycloak.auth.svc.cluster.local:8080/realms/meddleware/protocol/openid-connect/token").
+	IDPTokenURL string
 
-	// KetoReadURL is the base URL of the Keto read API
-	// (e.g. "http://keto.auth.svc.cluster.local:4466").
-	KetoReadURL string
-
-	// AuthzMode picks the authorization backend: "keto" (default: Keto decides), "shadow" (Keto decides and OpenFGA is asked only to compare, differences logged) or
-	// "openfga" (OpenFGA decides; the cut-over of ADR-0016 stage 3).
-	AuthzMode string
-
-	// OpenFGAURL is the base URL of the OpenFGA store (e.g. "http://openfga.auth.svc.cluster.local:8080/stores/<id>"); required in "shadow" and "openfga" modes.
+	// OpenFGAURL is the base URL of the OpenFGA store (e.g. "http://openfga.auth.svc.cluster.local:8080/stores/<id>"), the only authorization backend.
 	OpenFGAURL string
 
 	// OpenFGAKey is the pre-shared key sent to OpenFGA as a Bearer token. It is a secret: it is never logged or put in an error.
@@ -83,32 +73,17 @@ func Load() (*Config, error) {
 	port := envOr("PORT", "8080")
 	tokenIssuer := requireEnv("TOKEN_ISSUER")
 	tokenService := requireEnv("TOKEN_SERVICE")
-	// The identity provider's token endpoint: IDP_TOKEN_URL, else the older HYDRA_TOKEN_URL, so a deployment moves from Hydra to Keycloak by changing one value.
-	tokenURLVar := "IDP_TOKEN_URL"
-	hydraTokenURL := os.Getenv(tokenURLVar)
-	if hydraTokenURL == "" {
-		tokenURLVar = "HYDRA_TOKEN_URL"
-		hydraTokenURL = requireEnv(tokenURLVar)
-	}
+	// The identity provider's token endpoint.
+	idpTokenURL := requireEnv("IDP_TOKEN_URL")
 	logLevel := envOr("LOG_LEVEL", "info")
 
-	// The authorization backend. Keto stays the default so a deployment that sets nothing new behaves exactly as before.
-	authzMode := envOr("AUTHZ_MODE", "keto")
-	if authzMode != "keto" && authzMode != "shadow" && authzMode != "openfga" {
-		return nil, fmt.Errorf("AUTHZ_MODE must be keto, shadow or openfga")
+	// OpenFGA is the only authorization backend. AUTHZ_MODE once chose between backends; a deployment may still set it to "openfga", and any other
+	// value names a backend this service no longer has, so it is refused rather than silently ignored.
+	if mode := os.Getenv("AUTHZ_MODE"); mode != "" && mode != "openfga" {
+		return nil, fmt.Errorf("AUTHZ_MODE may only be openfga (the only authorization backend); unset it")
 	}
-	// Keto's URL is required unless OpenFGA alone decides.
-	ketoReadURL := ""
-	if authzMode == "openfga" {
-		ketoReadURL = os.Getenv("KETO_READ_URL")
-	} else {
-		ketoReadURL = requireEnv("KETO_READ_URL")
-	}
-	openFGAURL, openFGAKey := "", ""
-	if authzMode != "keto" {
-		openFGAURL = requireEnv("OPENFGA_URL")
-		openFGAKey = requireEnv("OPENFGA_KEY")
-	}
+	openFGAURL := requireEnv("OPENFGA_URL")
+	openFGAKey := requireEnv("OPENFGA_KEY")
 
 	ttlSec, err := strconv.Atoi(envOr("TOKEN_TTL", "300"))
 	if err != nil {
@@ -124,22 +99,15 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("required environment variables not set: %s", strings.Join(missing, ", "))
 	}
 
-	// Fail fast on a malformed Hydra/Keto URL rather than surfacing an opaque request error at the
+	// Fail fast on a malformed identity provider or OpenFGA URL rather than surfacing an opaque request error at the
 	// first token request. Both are in-cluster ClusterIP services over http, so `http` is allowed;
 	// only unparseable, host-less, or non-http(s) values are rejected. (Transport encryption for
 	// these hops is provided at the platform layer — see the registry-token-service audit F4.)
-	if err := validateHTTPURL(tokenURLVar, hydraTokenURL); err != nil {
+	if err := validateHTTPURL("IDP_TOKEN_URL", idpTokenURL); err != nil {
 		return nil, err
 	}
-	if ketoReadURL != "" {
-		if err := validateHTTPURL("KETO_READ_URL", ketoReadURL); err != nil {
-			return nil, err
-		}
-	}
-	if openFGAURL != "" {
-		if err := validateHTTPURL("OPENFGA_URL", openFGAURL); err != nil {
-			return nil, err
-		}
+	if err := validateHTTPURL("OPENFGA_URL", openFGAURL); err != nil {
+		return nil, err
 	}
 
 	keyPath := envOr("RSA_PRIVATE_KEY_PATH", "/etc/token-service/signing.key")
@@ -155,17 +123,15 @@ func Load() (*Config, error) {
 	}
 
 	return &Config{
-		Port:          port,
-		TokenIssuer:   tokenIssuer,
-		TokenService:  tokenService,
-		TokenTTL:      time.Duration(ttlSec) * time.Second,
-		PrivateKey:    key,
-		HydraTokenURL: hydraTokenURL,
-		KetoReadURL:   ketoReadURL,
-		AuthzMode:     authzMode,
-		OpenFGAURL:    openFGAURL,
-		OpenFGAKey:    openFGAKey,
-		LogLevel:      logLevel,
+		Port:         port,
+		TokenIssuer:  tokenIssuer,
+		TokenService: tokenService,
+		TokenTTL:     time.Duration(ttlSec) * time.Second,
+		PrivateKey:   key,
+		IDPTokenURL:  idpTokenURL,
+		OpenFGAURL:   openFGAURL,
+		OpenFGAKey:   openFGAKey,
+		LogLevel:     logLevel,
 	}, nil
 }
 
@@ -178,7 +144,7 @@ func envOr(key, fallback string) string {
 }
 
 // validateHTTPURL rejects a value that is not a well-formed http(s) URL with a host. It does not
-// require https: Hydra and Keto are reached over in-cluster http (encryption is a platform concern).
+// require https: the identity provider and OpenFGA are reached over in-cluster http (encryption is a platform concern).
 //
 // The errors name the variable and what is wrong, never the value (and not its scheme either, because a mistyped
 // "user:password@host" parses with "user" as the scheme): a configured URL can carry a user name, password or key,

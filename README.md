@@ -4,9 +4,10 @@ A minimal, security-critical token service that implements the
 [CNCF Distribution registry token authentication specification](https://distribution.github.io/distribution/spec/auth/token/).
 It sits in front of a Distribution (`registry:3`) instance and answers the token
 requests Docker clients make during `docker push` / `docker pull`, delegating
-**authentication** to [Ory Hydra](https://www.ory.sh/hydra/) and **authorization**
-to [Ory Keto](https://www.ory.sh/keto/), then issuing short-lived RS256 JWTs the
-registry validates directly.
+**authentication** to an OAuth 2.0 identity provider's client-credentials grant
+([Keycloak](https://www.keycloak.org/) on the platform) and **authorization** to
+[OpenFGA](https://openfga.dev/) through its [AuthZEN 1.0](https://openid.net/specs/authorization-api-1_0.html) API,
+then issuing short-lived RS256 JWTs the registry validates directly.
 
 - **Runtime base:** `scratch` (zero OS footprint, no shell, no package manager)
 - **Language:** Go (stdlib + `golang-jwt` + `google/uuid`)
@@ -24,8 +25,8 @@ docker push registry.example.com/myorg/image
   → Docker:   GET /token?service=registry.example.com&scope=repository:myorg/image:push
               Authorization: Basic base64(client_id:client_secret)
   → token-service:
-      1. Validate client_id:client_secret via Hydra /oauth2/token (client_credentials)
-      2. Check each requested action in Keto (Registry namespace, repo, relation)
+      1. Validate client_id:client_secret at the identity provider's token endpoint (client_credentials)
+      2. Check each requested action in OpenFGA (AuthZEN: resource registry:<repo or org>, action pusher/puller/admin)
       3. Sign an RS256 JWT whose access list = requested ∩ granted
   → Docker:   retry push with the Bearer JWT
   → Registry: verify JWT signature against the configured public key, allow/deny
@@ -36,7 +37,7 @@ transparently re-request tokens on expiry.
 
 ## Quick start
 
-The service needs a ≥ 4096-bit RSA signing key and reachable Hydra + Keto endpoints.
+The service needs a ≥ 4096-bit RSA signing key, a reachable identity provider token endpoint and an OpenFGA store.
 
 ```bash
 # 1. Generate a signing key (the registry gets the matching public key).
@@ -47,8 +48,9 @@ openssl rsa -in signing.key -pubout -out signing.pub.pem
 docker run --rm -p 8080:8080 \
   -e TOKEN_ISSUER=https://token.example.com \
   -e TOKEN_SERVICE=registry.example.com \
-  -e HYDRA_TOKEN_URL=http://hydra:4444/oauth2/token \
-  -e KETO_READ_URL=http://keto:4466 \
+  -e IDP_TOKEN_URL=http://keycloak:8080/realms/example/protocol/openid-connect/token \
+  -e OPENFGA_URL=http://openfga:8080/stores/<store-id> \
+  -e OPENFGA_KEY="$OPENFGA_KEY" \
   -v "$PWD/signing.key:/etc/token-service/signing.key:ro" \
   quay.io/meddleware/registry-token-service:latest
 ```
@@ -66,13 +68,11 @@ Point the Distribution registry's `auth.token` block at this service
 | `TOKEN_SERVICE` | **yes** | — | `aud` claim + registry service name |
 | `TOKEN_TTL` | no | `300` | Token lifetime in seconds (an integer in the allowed range; out-of-range values are refused at start-up) |
 | `RSA_PRIVATE_KEY_PATH` | no | `/etc/token-service/signing.key` | PEM RSA private key (≥ 4096-bit; the service refuses to start otherwise) |
-| `IDP_TOKEN_URL` | **yes** (or `HYDRA_TOKEN_URL`) | — | Identity provider token endpoint (Keycloak `.../protocol/openid-connect/token` or Hydra `/oauth2/token`); preferred over `HYDRA_TOKEN_URL` |
-| `HYDRA_TOKEN_URL` | **yes**, unless `IDP_TOKEN_URL` is set | — | Hydra public token endpoint (`POST /oauth2/token`); `http` or `https` with a host |
-| `KETO_READ_URL` | **yes** (not in `openfga` mode) | — | Keto read API base URL; `http` or `https` with a host |
-| `AUTHZ_MODE` | no | `keto` | `keto`, `shadow` (Keto decides, OpenFGA compared in the background, differences logged) or `openfga` |
-| `OPENFGA_URL` | in `shadow` and `openfga` | — | OpenFGA store base URL (`.../stores/<id>`) |
-| `OPENFGA_KEY` | in `shadow` and `openfga` | — | OpenFGA pre-shared key (Bearer token; never logged) |
-| `METRICS_ADDR` | no | `:9102` | Metrics listener (`/metrics`, shadow-comparison counters); keep it off the public Ingress |
+| `IDP_TOKEN_URL` | **yes** | — | Identity provider OAuth2 token endpoint (Keycloak `.../realms/<realm>/protocol/openid-connect/token`); `http` or `https` with a host |
+| `OPENFGA_URL` | **yes** | — | OpenFGA store base URL (`.../stores/<id>`); `http` or `https` with a host |
+| `OPENFGA_KEY` | **yes** | — | OpenFGA pre-shared key (Bearer token; never logged) |
+| `AUTHZ_MODE` | no | — | Only `openfga` is accepted (OpenFGA is the only backend); any other value is refused at start-up |
+| `METRICS_ADDR` | no | `:9102` | Metrics listener (`/metrics`: `token_service_authz_checks_total{result=allow\|deny\|error}`); keep it off the public Ingress |
 | `LOG_LEVEL` | no | `info` | `debug \| info \| warn \| error` |
 
 A rejected URL is reported by its variable name only, never its value: a configured URL can carry a credential, and the message reaches the container log.
@@ -87,18 +87,19 @@ A rejected URL is reported by its variable name only, never its value: a configu
 The binary also supports `-healthcheck`, which dials `/healthz` and exits `0`/`1`
 (used by the container `HEALTHCHECK` on Docker/Compose; Kubernetes uses its own probes).
 
-## Authorization model (Keto)
+## Authorization model (OpenFGA)
 
-Permissions are checked against the `Registry` namespace:
+Each registry action is checked as an AuthZEN evaluation of the OpenFGA model (type `registry`, subject type `user`):
 
-| Relation | Grants |
-| --- | --- |
-| `pullers` | pull |
-| `pushers` | push |
-| `admins`  | delete |
+| Action | OpenFGA relation | Grants |
+| --- | --- | --- |
+| pull | `puller` | pull |
+| push | `pusher` | push |
+| delete | `admin` | delete |
+| catalog | `lister` (on the object `catalog`) | listing |
 
-Subjects are Hydra `client_id`s. `pushers` and `pullers` are checked independently
-(a push token requires a `pushers` grant; it does not imply pull).
+Subjects are the identity provider's `client_id`s. `pusher` and `puller` are checked independently
+(a push token requires a `pusher` grant; it does not imply pull).
 
 **Two-tier object check.** For a `repository:<name>:<action>` scope, the service first
 checks the specific repository object (e.g. `meddleware-org/static-server`) and, if that

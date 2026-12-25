@@ -8,7 +8,7 @@ and run yourself. This file says how to build it, test it and propose a change.
 ```bash
 go build ./...                         # the binary compiles
 go vet ./...                           # static analysis, clean before any commit
-go test -race ./...                    # the suite: the token flow against fake Hydra and Keto, scope parsing, configuration, the signing key
+go test -race ./...                    # the suite: the token flow against a fake identity provider and a fake AuthZEN decision point, scope parsing, configuration, the signing key
 golangci-lint run ./...                # the lint CI runs (golangci-lint v2; the revive documentation rules are in .golangci.yml)
 sh scripts/check-image-notices.sh      # builds the image and checks it ships the licence notices (CONTAINER_CLI=podman for rootless podman)
 ```

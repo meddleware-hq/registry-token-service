@@ -47,7 +47,7 @@ FROM scratch
 # the upstream project coordinates; forks override via --build-arg.
 ARG VERSION=dev
 ARG VENDOR="Meddleware"
-ARG DESCRIPTION="Distribution registry JWT token service backed by Ory Hydra + Keto."
+ARG DESCRIPTION="Distribution registry JWT token service: client credentials checked by the identity provider, permissions by OpenFGA."
 ARG SOURCE_URL="https://github.com/meddleware-hq/registry-token-service"
 ARG DOCUMENTATION_URL="https://github.com/meddleware-hq/registry-token-service#readme"
 ARG IMAGE_URL="https://quay.io/meddleware/registry-token-service"

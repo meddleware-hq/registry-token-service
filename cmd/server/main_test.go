@@ -1,11 +1,11 @@
-// Tests for the service's HTTP layer: the organisation fallback, the fail-closed paths when Hydra or Keto is down, and the service check, against httptest doubles of both.
+// Tests for the service's HTTP layer: the organisation fallback, the fail-closed paths when the identity provider or OpenFGA is down, and the service check, against
+// httptest doubles of both (OpenFGA through its AuthZEN API, so the real PDP client is exercised).
 
 package main
 
 import (
 	"context"
-	"io"
-	"log/slog"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,8 +13,7 @@ import (
 
 	"github.com/meddleware-hq/registry-token-service/internal/authz"
 	"github.com/meddleware-hq/registry-token-service/internal/config"
-	"github.com/meddleware-hq/registry-token-service/internal/hydra"
-	"github.com/meddleware-hq/registry-token-service/internal/keto"
+	"github.com/meddleware-hq/registry-token-service/internal/idp"
 )
 
 // TestOrgOf checks the organisation is the repository path's first segment, and empty when there is none.
@@ -37,46 +36,61 @@ func TestOrgOf(t *testing.T) {
 	}
 }
 
-// fakeKeto returns a Keto client pointed at an httptest server that grants the
-// given set of "object#relation@subject" tuples and denies everything else. It
-// records how many check requests were made so tests can assert the fallback
-// only fires when needed.
-func fakeKeto(t *testing.T, granted map[string]bool, calls *int) *keto.Client {
+// relationOf maps an AuthZEN action of the OpenFGA model back to the token service's relation name, so the fakes key their grants on the names the
+// handler uses ("object#pushers@subject").
+var relationOf = map[string]string{"pusher": "pushers", "puller": "pullers", "admin": "admins", "lister": "listers"}
+
+// authzenRequest is the part of an AuthZEN evaluation request the fakes read.
+type authzenRequest struct {
+	// Subject, Resource and Action carry the client, the registry object and the OpenFGA action.
+	Subject  struct{ ID string }   `json:"subject"`
+	Resource struct{ ID string }   `json:"resource"`
+	Action   struct{ Name string } `json:"action"`
+}
+
+// pdpServer starts a fake AuthZEN policy decision point that grants the given "object#relation@subject" tuples and denies everything else, or
+// answers 500 to every request when down is set. It counts the evaluation requests so tests can assert the organisation fallback only fires when needed.
+func pdpServer(t *testing.T, granted map[string]bool, down bool, calls *int) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls != nil {
 			*calls++
 		}
-		q := r.URL.Query()
-		key := q.Get("object") + "#" + q.Get("relation") + "@" + q.Get("subject_id")
-		allowed := granted[key]
-		w.Header().Set("Content-Type", "application/json")
-		if !allowed {
-			// Keto returns 403 {allowed:false} for a denied check.
-			w.WriteHeader(http.StatusForbidden)
+		if down {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
 		}
-		_, _ = w.Write([]byte(`{"allowed":` + boolString(allowed) + `}`))
+		var req authzenRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		decision := granted[req.Resource.ID+"#"+relationOf[req.Action.Name]+"@"+req.Subject.ID]
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]bool{"decision": decision})
 	}))
 	t.Cleanup(srv.Close)
-	return keto.NewClient(srv.URL)
+	return srv
 }
 
-// boolString renders a bool as the JSON literal Keto answers with.
-func boolString(b bool) string {
-	if b {
-		return "true"
+// fakePDP returns the real PDP client pointed at a fake decision point that grants the given tuples (see pdpServer).
+func fakePDP(t *testing.T, granted map[string]bool, calls *int) authz.Checker {
+	t.Helper()
+	p, err := authz.NewPDP(pdpServer(t, granted, false, calls).URL, "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	return "false"
+	return p
 }
 
 // TestCheckRepoOrOrgPermission checks a repository-level grant wins without a second call, an organisation-level grant is the fallback, and neither means no access.
 func TestCheckRepoOrOrgPermission(t *testing.T) {
-	// A fixed client id; the fake Keto keys its grants on it.
+	// A fixed client id; the fake decision point keys its grants on it.
 	const client = "registry-ci-push"
 
 	t.Run("repo-level grant wins without hitting org fallback", func(t *testing.T) {
 		var calls int
-		kc := fakeKeto(t, map[string]bool{
+		kc := fakePDP(t, map[string]bool{
 			"meddleware-org/foo#pushers@" + client: true,
 		}, &calls)
 		ok, err := checkRepoOrOrgPermission(context.Background(), kc, "meddleware-org/foo", "pushers", client)
@@ -84,13 +98,13 @@ func TestCheckRepoOrOrgPermission(t *testing.T) {
 			t.Fatalf("got (%v, %v), want (true, nil)", ok, err)
 		}
 		if calls != 1 {
-			t.Errorf("keto calls = %d, want 1 (repo-level hit should skip org fallback)", calls)
+			t.Errorf("decision calls = %d, want 1 (repo-level hit should skip org fallback)", calls)
 		}
 	})
 
 	t.Run("org-level fallback grants a repo with no specific tuple", func(t *testing.T) {
 		var calls int
-		kc := fakeKeto(t, map[string]bool{
+		kc := fakePDP(t, map[string]bool{
 			"meddleware-org#pushers@" + client: true,
 		}, &calls)
 		ok, err := checkRepoOrOrgPermission(context.Background(), kc, "meddleware-org/brand-new-image", "pushers", client)
@@ -98,12 +112,12 @@ func TestCheckRepoOrOrgPermission(t *testing.T) {
 			t.Fatalf("got (%v, %v), want (true, nil)", ok, err)
 		}
 		if calls != 2 {
-			t.Errorf("keto calls = %d, want 2 (repo miss then org hit)", calls)
+			t.Errorf("decision calls = %d, want 2 (repo miss then org hit)", calls)
 		}
 	})
 
 	t.Run("denied at both levels", func(t *testing.T) {
-		kc := fakeKeto(t, map[string]bool{}, nil)
+		kc := fakePDP(t, map[string]bool{}, nil)
 		ok, err := checkRepoOrOrgPermission(context.Background(), kc, "meddleware-org/foo", "pushers", client)
 		if err != nil || ok {
 			t.Fatalf("got (%v, %v), want (false, nil)", ok, err)
@@ -112,21 +126,21 @@ func TestCheckRepoOrOrgPermission(t *testing.T) {
 
 	t.Run("repo without org segment checks repo level only", func(t *testing.T) {
 		var calls int
-		kc := fakeKeto(t, map[string]bool{}, &calls)
+		kc := fakePDP(t, map[string]bool{}, &calls)
 		ok, err := checkRepoOrOrgPermission(context.Background(), kc, "noslash", "pullers", client)
 		if err != nil || ok {
 			t.Fatalf("got (%v, %v), want (false, nil)", ok, err)
 		}
 		if calls != 1 {
-			t.Errorf("keto calls = %d, want 1 (no org fallback for a repo without a slash)", calls)
+			t.Errorf("decision calls = %d, want 1 (no org fallback for a repo without a slash)", calls)
 		}
 	})
 }
 
-// fakeHydra returns a hydra.Client pointed at a test server. `status` is what the fake token
+// fakeIDP returns an idp.Client pointed at a test server. `status` is what the fake token
 // endpoint returns: 200 grants (valid creds), 401 rejects (invalid creds), 500 simulates an
 // outage (→ transport-level error → 503 from the handler).
-func fakeHydra(t *testing.T, status int) *hydra.Client {
+func fakeIDP(t *testing.T, status int) *idp.Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -138,18 +152,18 @@ func fakeHydra(t *testing.T, status int) *hydra.Client {
 		_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
 	}))
 	t.Cleanup(srv.Close)
-	return hydra.NewClient(srv.URL)
+	return idp.NewClient(srv.URL)
 }
 
-// fakeKetoError returns a Keto client whose server always 500s, so a permission check returns an
+// fakePDPError returns a PDP whose decision point always answers 500, so a permission check returns an
 // error (the handler must then fail closed with 503, never fail open).
-func fakeKetoError(t *testing.T) *keto.Client {
+func fakePDPError(t *testing.T) authz.Checker {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	t.Cleanup(srv.Close)
-	return keto.NewClient(srv.URL)
+	p, err := authz.NewPDP(pdpServer(t, nil, true, nil).URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 // tokenRequest builds an authenticated GET /token request for a service and scope.
@@ -161,7 +175,7 @@ func tokenRequest(service, scope string) *http.Request {
 
 // TestHandleToken_ServiceMismatch checks a request naming another service is refused with 400 before any credential is checked.
 func TestHandleToken_ServiceMismatch(t *testing.T) {
-	h := handleToken(fakeHydra(t, http.StatusOK), fakeKeto(t, nil, nil), nil, "registry.meddleware.co.uk")
+	h := handleToken(fakeIDP(t, http.StatusOK), fakePDP(t, nil, nil), nil, "registry.meddleware.co.uk")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, tokenRequest("evil.example.com", "repository:a/b:pull"))
 	if rec.Code != http.StatusBadRequest {
@@ -169,54 +183,30 @@ func TestHandleToken_ServiceMismatch(t *testing.T) {
 	}
 }
 
-// TestHandleToken_HydraUnavailableReturns503 checks a Hydra failure fails closed: 503, never a token.
-func TestHandleToken_HydraUnavailableReturns503(t *testing.T) {
-	h := handleToken(fakeHydra(t, http.StatusInternalServerError), fakeKeto(t, nil, nil), nil, "reg")
+// TestHandleToken_IDPUnavailableReturns503 checks an identity provider failure fails closed: 503, never a token.
+func TestHandleToken_IDPUnavailableReturns503(t *testing.T) {
+	h := handleToken(fakeIDP(t, http.StatusInternalServerError), fakePDP(t, nil, nil), nil, "reg")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, tokenRequest("reg", "repository:a/b:pull"))
 	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503 when Hydra is unavailable (must fail closed)", rec.Code)
+		t.Fatalf("status = %d, want 503 when the identity provider is unavailable (must fail closed)", rec.Code)
 	}
 }
 
-// TestHandleToken_KetoUnavailableReturns503 checks a Keto failure fails closed: 503, never a token.
-func TestHandleToken_KetoUnavailableReturns503(t *testing.T) {
-	h := handleToken(fakeHydra(t, http.StatusOK), fakeKetoError(t), nil, "reg")
+// TestHandleToken_PDPUnavailableReturns503 checks an authorization backend failure fails closed: 503, never a token.
+func TestHandleToken_PDPUnavailableReturns503(t *testing.T) {
+	h := handleToken(fakeIDP(t, http.StatusOK), fakePDPError(t), nil, "reg")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, tokenRequest("reg", "repository:meddleware-org/foo:pull"))
 	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503 when Keto is unavailable (must fail closed)", rec.Code)
+		t.Fatalf("status = %d, want 503 when the authorization backend is unavailable (must fail closed)", rec.Code)
 	}
 }
 
-// Guard against accidental breakage of the query the client sends to Keto.
-func TestFakeKetoKeyShape(t *testing.T) {
-	q := url.Values{}
-	q.Set("object", "o")
-	q.Set("relation", "r")
-	q.Set("subject_id", "s")
-	if got := q.Get("object") + "#" + q.Get("relation") + "@" + q.Get("subject_id"); got != "o#r@s" {
-		t.Fatalf("key shape = %q", got)
-	}
-}
-
-// TestBuildChecker checks each AUTHZ_MODE yields the right backend: Keto alone by default, Keto with OpenFGA compared in shadow, OpenFGA alone.
+// TestBuildChecker checks the configured backend is OpenFGA through the AuthZEN client.
 func TestBuildChecker(t *testing.T) {
-	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	cfg := &config.Config{KetoReadURL: "http://keto:4466", OpenFGAURL: "http://openfga:8080/stores/x", OpenFGAKey: "k"}
-	for mode, check := range map[string]func(authz.Checker) bool{
-		"keto": func(c authz.Checker) bool { _, ok := c.(*keto.Client); return ok },
-		"shadow": func(c authz.Checker) bool {
-			s, ok := c.(*authz.Shadow)
-			_, k := s.Primary.(*keto.Client)
-			return ok && k
-		},
-		"openfga": func(c authz.Checker) bool { _, ok := c.(*authz.PDP); return ok },
-	} {
-		cfg.AuthzMode = mode
-		c, err := buildChecker(cfg, logger)
-		if err != nil || !check(c) {
-			t.Errorf("mode %s: got %T %v", mode, c, err)
-		}
+	c, err := buildChecker(&config.Config{OpenFGAURL: "http://openfga:8080/stores/x", OpenFGAKey: "k"})
+	if _, ok := c.(*authz.PDP); err != nil || !ok {
+		t.Errorf("got %T %v, want *authz.PDP", c, err)
 	}
 }

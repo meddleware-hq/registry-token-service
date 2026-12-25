@@ -1,10 +1,10 @@
 // Package main implements the registry token service for the CNCF Distribution
 // registry token auth specification (https://distribution.github.io/distribution/spec/auth/token/).
 //
-// The service authenticates Docker clients via HTTP Basic auth forwarded to Ory
-// Hydra's client_credentials grant, then checks per-repository push/pull
-// permissions in Ory Keto, and issues RS256-signed JWTs that the Distribution
-// registry validates directly.
+// The service authenticates Docker clients via HTTP Basic auth forwarded to the
+// identity provider's client_credentials grant (Keycloak), then checks per-repository
+// push/pull permissions in OpenFGA through the AuthZEN 1.0 API, and issues RS256-signed
+// JWTs that the Distribution registry validates directly.
 //
 // Environment variables:
 //
@@ -13,12 +13,10 @@
 //	TOKEN_SERVICE      — aud claim and registry service name (e.g. registry.meddleware.co.uk)
 //	TOKEN_TTL          — token lifetime in seconds (default: 300)
 //	RSA_PRIVATE_KEY_PATH — path to PEM RSA private key file
-//	IDP_TOKEN_URL      — identity provider token endpoint for the client-credentials check (Keycloak or Hydra); preferred over HYDRA_TOKEN_URL
-//	HYDRA_TOKEN_URL    — Hydra public token endpoint (POST /oauth2/token), used when IDP_TOKEN_URL is not set
-//	KETO_READ_URL      — Keto read API base URL (not needed when AUTHZ_MODE=openfga)
-//	AUTHZ_MODE         — keto (default) | shadow (Keto decides, OpenFGA compared and differences logged) | openfga (OpenFGA decides)
-//	OPENFGA_URL        — OpenFGA store base URL, e.g. http://openfga.auth.svc.cluster.local:8080/stores/<id> (shadow and openfga modes)
-//	OPENFGA_KEY        — OpenFGA pre-shared key, sent as a Bearer token (shadow and openfga modes; a secret, never logged)
+//	IDP_TOKEN_URL      — identity provider token endpoint for the client-credentials check (Keycloak's /realms/<realm>/protocol/openid-connect/token)
+//	OPENFGA_URL        — OpenFGA store base URL, e.g. http://openfga.auth.svc.cluster.local:8080/stores/<id>
+//	OPENFGA_KEY        — OpenFGA pre-shared key, sent as a Bearer token (a secret, never logged)
+//	AUTHZ_MODE         — optional; only "openfga" is accepted (OpenFGA is the only authorization backend)
 //	METRICS_ADDR       — listen address of the metrics endpoint (default :9102; never routed by the Ingress)
 //	LOG_LEVEL          — info | debug | warn | error (default: info)
 package main
@@ -39,12 +37,11 @@ import (
 
 	"github.com/meddleware-hq/registry-token-service/internal/authz"
 	"github.com/meddleware-hq/registry-token-service/internal/config"
-	"github.com/meddleware-hq/registry-token-service/internal/hydra"
-	"github.com/meddleware-hq/registry-token-service/internal/keto"
+	"github.com/meddleware-hq/registry-token-service/internal/idp"
 	"github.com/meddleware-hq/registry-token-service/internal/token"
 )
 
-// main wires the service: validated configuration, the Hydra and Keto clients, the token issuer, the HTTP server and a graceful shutdown.
+// main wires the service: validated configuration, the identity provider and OpenFGA clients, the token issuer, the HTTP server and a graceful shutdown.
 func main() {
 	// `-healthcheck` mode is used by the container HEALTHCHECK on non-Kubernetes
 	// runtimes (Docker/Compose). It dials the local /healthz endpoint and exits
@@ -72,8 +69,8 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 	slog.SetDefault(logger)
 
-	hydraClient := hydra.NewClient(cfg.HydraTokenURL)
-	checker, err := buildChecker(cfg, logger)
+	idpClient := idp.NewClient(cfg.IDPTokenURL)
+	checker, err := buildChecker(cfg)
 	if err != nil {
 		slog.Error("authorization backend", "err", err)
 		os.Exit(1)
@@ -82,7 +79,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealth)
-	mux.Handle("GET /token", handleToken(hydraClient, checker, issuer, cfg.TokenService))
+	mux.Handle("GET /token", handleToken(idpClient, checker, issuer, cfg.TokenService))
 
 	srv := &http.Server{
 		Addr:         net.JoinHostPort("", cfg.Port),
@@ -165,8 +162,8 @@ type tokenResponse struct {
 //	scope   — "type:name:actions" scope strings, space-separated; the parameter may be repeated
 //	account — Docker username (informational; clientID from Basic auth is used)
 func handleToken(
-	hydraClient *hydra.Client,
-	ketoClient authz.Checker,
+	idpClient *idp.Client,
+	checker authz.Checker,
 	issuer *token.Issuer,
 	service string,
 ) http.Handler {
@@ -193,10 +190,10 @@ func handleToken(
 
 		ctx := r.Context()
 
-		// Step 1: validate client credentials against Hydra.
-		valid, err := hydraClient.ValidateClientCredentials(ctx, clientID, clientSecret)
+		// Step 1: validate client credentials against the identity provider.
+		valid, err := idpClient.ValidateClientCredentials(ctx, clientID, clientSecret)
 		if err != nil {
-			slog.Error("hydra validation error", "client_id", clientID, "err", err)
+			slog.Error("identity provider validation error", "client_id", clientID, "err", err)
 			writeError(w, http.StatusServiceUnavailable, "auth service unavailable")
 			return
 		}
@@ -207,7 +204,7 @@ func handleToken(
 			return
 		}
 
-		// Step 2: evaluate requested scope against Keto.
+		// Step 2: evaluate requested scope against the authorization backend.
 		// Every `scope` parameter is evaluated (the token specification repeats it once per challenge
 		// entry); the size and entry bounds apply to the request as a whole.
 		scopeItems, err := token.ParseScopeParams(r.URL.Query()["scope"])
@@ -220,9 +217,9 @@ func handleToken(
 		for _, item := range scopeItems {
 			switch {
 			case item.Type == "repository" && !token.ValidRepositoryName(item.Name):
-				// Not a repository name: it is never offered to Keto as an object, and grants nothing.
+				// Not a repository name: it is never offered to the authorization backend as an object, and grants nothing.
 			case item.Type == "repository":
-				// Per-action push/pull/delete: check each against Keto, first on
+				// Per-action push/pull/delete: check each against the authorization backend, first on
 				// the specific repository object and then, as a fallback, on the
 				// repository's org object (see checkRepoOrOrgPermission).
 				var allowed []string
@@ -231,9 +228,9 @@ func handleToken(
 					if relation == "" {
 						continue
 					}
-					permitted, err := checkRepoOrOrgPermission(ctx, ketoClient, item.Name, relation, clientID)
+					permitted, err := checkRepoOrOrgPermission(ctx, checker, item.Name, relation, clientID)
 					if err != nil {
-						slog.Error("keto check error", "client_id", clientID, "repo", item.Name, "action", action, "err", err)
+						slog.Error("authz check error", "client_id", clientID, "repo", item.Name, "action", action, "err", err)
 						writeError(w, http.StatusServiceUnavailable, "authz service unavailable")
 						return
 					}
@@ -250,10 +247,10 @@ func handleToken(
 					})
 				}
 			case item.Type == "registry" && item.Name == "catalog":
-				// Catalog listing: single Keto check on Registry:catalog#listers.
-				permitted, err := ketoClient.CheckPermission(ctx, "Registry", "catalog", "listers", clientID)
+				// Catalog listing: a single check of the listers relation on the Registry object "catalog".
+				permitted, err := checker.CheckPermission(ctx, "Registry", "catalog", "listers", clientID)
 				if err != nil {
-					slog.Error("keto check error", "client_id", clientID, "object", "catalog", "relation", "listers", "err", err)
+					slog.Error("authz check error", "client_id", clientID, "object", "catalog", "relation", "listers", "err", err)
 					writeError(w, http.StatusServiceUnavailable, "authz service unavailable")
 					return
 				}
@@ -320,10 +317,10 @@ func describeAccess(access []token.AccessClaim) []string {
 // repositories be pushed/pulled without adding a per-repo tuple for every image.
 //
 // A repo name without a "/" (no org segment) is checked only at the repo level.
-// Either check may return an error (e.g. Keto unreachable), which the caller
+// Either check may return an error (e.g. OpenFGA unreachable), which the caller
 // turns into a 503 — the service never fails open.
-func checkRepoOrOrgPermission(ctx context.Context, ketoClient authz.Checker, repo, relation, clientID string) (bool, error) {
-	permitted, err := ketoClient.CheckPermission(ctx, "Registry", repo, relation, clientID)
+func checkRepoOrOrgPermission(ctx context.Context, checker authz.Checker, repo, relation, clientID string) (bool, error) {
+	permitted, err := checker.CheckPermission(ctx, "Registry", repo, relation, clientID)
 	if err != nil {
 		return false, err
 	}
@@ -335,23 +332,12 @@ func checkRepoOrOrgPermission(ctx context.Context, ketoClient authz.Checker, rep
 	if org == "" {
 		return false, nil
 	}
-	return ketoClient.CheckPermission(ctx, "Registry", org, relation, clientID)
+	return checker.CheckPermission(ctx, "Registry", org, relation, clientID)
 }
 
-// buildChecker makes the permission checker for the configured mode: Keto alone, Keto with OpenFGA in shadow, or OpenFGA alone.
-func buildChecker(cfg *config.Config, logger *slog.Logger) (authz.Checker, error) {
-	switch cfg.AuthzMode {
-	case "openfga":
-		return authz.NewPDP(cfg.OpenFGAURL, cfg.OpenFGAKey)
-	case "shadow":
-		pdp, err := authz.NewPDP(cfg.OpenFGAURL, cfg.OpenFGAKey)
-		if err != nil {
-			return nil, err
-		}
-		return &authz.Shadow{Primary: keto.NewClient(cfg.KetoReadURL), Secondary: pdp, Log: logger}, nil
-	default:
-		return keto.NewClient(cfg.KetoReadURL), nil
-	}
+// buildChecker makes the permission checker: OpenFGA through the AuthZEN client, the only authorization backend.
+func buildChecker(cfg *config.Config) (authz.Checker, error) {
+	return authz.NewPDP(cfg.OpenFGAURL, cfg.OpenFGAKey)
 }
 
 // orgOf returns the organization segment of a repository name — the portion
@@ -365,7 +351,7 @@ func orgOf(repo string) string {
 }
 
 // actionToRelation maps a Docker registry action string to the corresponding
-// Keto relation name in the Registry namespace.
+// relation name in the Registry namespace (authz maps it to the OpenFGA model).
 func actionToRelation(action string) string {
 	switch action {
 	case "pull":

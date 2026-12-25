@@ -95,7 +95,7 @@ func TestValidRepositoryName(t *testing.T) {
 	}
 	for _, n := range invalid {
 		if ValidRepositoryName(n) {
-			t.Errorf("%q must not be a valid repository name (it would become a Keto object)", n)
+			t.Errorf("%q must not be a valid repository name (it would become an authorization object)", n)
 		}
 	}
 }

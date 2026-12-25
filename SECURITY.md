@@ -13,7 +13,7 @@ This policy covers security issues in:
 
 It does not cover:
 
-- The security of Ory Hydra or Ory Keto themselves (report those upstream to Ory)
+- The security of the identity provider (Keycloak) or of OpenFGA themselves (report those upstream to their projects)
 - Vulnerabilities in the Go standard library (report to the [Go security team](https://go.dev/security))
 - Misconfiguration of the operator's registry, Kubernetes, or Docker deployment
   (e.g. an under-sized signing key — the service refuses keys below 4096-bit, but
@@ -24,41 +24,46 @@ It does not cover:
 These invariants are load-bearing. A report demonstrating that any is violated is
 in scope and treated as high severity:
 
-1. **Keto is the source of truth for permissions.** The service never bypasses the
-   Keto check. If Keto is unreachable it returns `503` — it never fails open.
-2. **Hydra validates credentials; the service never does.** Client secrets are
-   validated by Hydra's token endpoint only. If Hydra is unreachable it returns `503`.
+1. **OpenFGA is the source of truth for permissions.** The service never bypasses the
+   OpenFGA check. If OpenFGA is unreachable or answers with an error it returns `503`:
+   it never fails open.
+2. **The identity provider validates credentials; the service never does.** Client secrets
+   are validated by the identity provider's token endpoint (`IDP_TOKEN_URL`) only. If it is
+   unreachable the service returns `503`.
 3. **RS256 only, ≥ 4096-bit key.** The service refuses to start with a weaker key.
 4. **The `access` list is a filter, not a passthrough.** Requested scope is
-   intersected with Keto-granted actions; a client never receives more than it is
+   intersected with the actions OpenFGA grants; a client never receives more than it is
    granted.
 5. **Stateless, TTL-bound tokens.** No token caching or refresh; `TOKEN_TTL` is honored.
 6. **`service` is validated.** The request's `service` parameter must equal `TOKEN_SERVICE`
    (the JWT `aud`); a mismatch is rejected with `400` rather than minting a token for the
    wrong audience.
 
-## Transport to Hydra and Keto
+## Transport to the identity provider and OpenFGA
 
-The service calls Hydra (`HYDRA_TOKEN_URL`) and Keto (`KETO_READ_URL`) over **in-cluster HTTP**
-(ClusterIP services in the `auth` namespace, e.g. `http://hydra.auth.svc.cluster.local:4444`).
-`config.Load` validates both are well-formed `http(s)` URLs with a host and fails fast otherwise.
-The hop is plaintext and **not mutually authenticated**: the platform runs no SPIFFE/SPIRE mutual
-authentication (withdrawn, decision D18: Cilium deprecated the feature, and its successor cannot serve
-traffic between enrolled and non-enrolled pods). The controls that bound it are:
+The service calls the identity provider (`IDP_TOKEN_URL`, Keycloak:
+`http://keycloak.auth.svc.cluster.local:8080/realms/<realm>/protocol/openid-connect/token`) and OpenFGA
+(`OPENFGA_URL`, `http://openfga.auth.svc.cluster.local:8080/stores/<id>`) over **in-cluster HTTP**
+(ClusterIP services in the `auth` namespace). `config.Load` validates both are well-formed `http(s)` URLs
+with a host and fails fast otherwise. The hop is plaintext and **not mutually authenticated**: the platform
+runs no SPIFFE/SPIRE mutual authentication (withdrawn, decision D18: Cilium deprecated the feature, and its
+successor cannot serve traffic between enrolled and non-enrolled pods). The controls that bound it are:
 
-- **NetworkPolicy.** The `auth` namespace runs default-deny ingress; only the `token-service` pod
-  (in the `registry` namespace) may reach Hydra `:4444` and Keto `:4466`
-  (`k8s/base/auth/networkpolicy.yaml`), enforced by Cilium. No other pod can reach the auth services
-  on those ports.
-- **Hydra client-secret authentication.** Hydra accepts a token request only with a valid client
-  secret; a peer that reaches Hydra without one is refused. Keto's read API takes no credential, so
-  for Keto the NetworkPolicy is the whole control.
+- **NetworkPolicy.** The `auth` namespace runs default-deny ingress; the `token-service` pod (in the
+  `registry` namespace) is one of the few named peers that may reach Keycloak `:8080` and OpenFGA `:8080`
+  (`k8s/base/auth/networkpolicy-identity.yaml` in the deployment repository), enforced by Cilium. A pod
+  elsewhere in the same namespaces cannot reach them.
+- **Client-secret authentication at the identity provider.** Keycloak issues a token only for a valid
+  client secret; a peer that reaches it without one is refused.
+- **OpenFGA pre-shared key.** OpenFGA answers only requests that carry its pre-shared key (`OPENFGA_KEY`,
+  sent as a Bearer token, never logged); the key comes from a Kubernetes Secret in the `registry` namespace.
 - **Single-node traffic.** On the current single-node cluster the traffic never leaves the host.
   Between nodes it would be encrypted by Cilium WireGuard transparent encryption (applied to the live
   release; no peers yet).
 
 Application-level mTLS is intentionally **not** implemented here, and the service does not
-authenticate its peers: a hostile pod on the same node is bounded only by the NetworkPolicy.
+authenticate its peers: a hostile pod on the same node is bounded by the NetworkPolicy and, for
+OpenFGA, the pre-shared key.
 
 ## Signing-key custody
 
@@ -85,9 +90,8 @@ audit):
 ## Runbooks
 
 - [Key rotation](docs/runbooks/key-rotation.md) — planned rotation with overlap, and the compromise procedure.
-- [Keto outage](docs/runbooks/keto-outage.md) — what happens when the Keto authorization service is
-  unreachable (registry-wide push/pull halt, fail-closed by design) and how to detect, mitigate, and
-  recover.
+- [Authorization outage](docs/runbooks/authz-outage.md) — what happens when OpenFGA is unreachable
+  (registry-wide push/pull halt, fail-closed by design) and how to detect, mitigate, and recover.
 
 ## Supported versions
 

@@ -7,7 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- The Ory backends: the Hydra client (`internal/hydra`), the Keto client (`internal/keto`), the shadow mode and their settings `HYDRA_TOKEN_URL`
+  and `KETO_READ_URL`. The live service has used Keycloak and OpenFGA since 2026-12-04 and the Ory stack was deleted from the cluster (workspace D216,
+  FU-0381). The metric `token_service_authz_shadow_checks_total` is gone with the shadow mode.
+
 ### Changed
+
+- `IDP_TOKEN_URL`, `OPENFGA_URL` and `OPENFGA_KEY` are always required. `AUTHZ_MODE` may only be unset or `openfga`; any other value stops the service
+  at startup instead of selecting a backend that no longer exists.
+- The client-credentials check lives in `internal/idp` and names no provider in its errors.
+- New metric `token_service_authz_checks_total{result="allow|deny|error"}` on the metrics listener: every OpenFGA decision, so a rise in `error` shows an
+  authorization outage before the 503s are reported.
+- The outage runbook is `docs/runbooks/authz-outage.md` (OpenFGA); `SECURITY.md` and `CLAUDE.md` describe Keycloak and OpenFGA.
 
 - CI: the green-CI read is pinned to the web-foundation commit that refuses a tag on a commit that is not on main, even when the CI fallback would pass (workspace FU-0361).
 - CI: a release reads the green CI result instead of running CI again; the private-registry mirror job is removed (the private registry is filled on the node).

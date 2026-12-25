@@ -1,6 +1,6 @@
-// Tests for the Hydra client: how each Hydra answer maps to valid, invalid or an error, against an httptest server.
+// Tests for the identity provider client: how each answer of the token endpoint maps to valid, invalid or an error, against an httptest server.
 
-package hydra
+package idp
 
 import (
 	"context"
@@ -48,12 +48,12 @@ func TestValidateClientCredentials(t *testing.T) {
 	}
 }
 
-// TestValidateClientCredentialsUnreachable checks an unreachable Hydra is an error (so the caller answers 503), not a refusal of the credentials.
+// TestValidateClientCredentialsUnreachable checks an unreachable identity provider is an error (so the caller answers 503), not a refusal of the credentials.
 func TestValidateClientCredentialsUnreachable(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	url := srv.URL
 	srv.Close()
 	if valid, err := NewClient(url).ValidateClientCredentials(context.Background(), "c", "s"); valid || err == nil {
-		t.Errorf("unreachable Hydra: got valid=%v err=%v, want error", valid, err)
+		t.Errorf("unreachable identity provider: got valid=%v err=%v, want error", valid, err)
 	}
 }
